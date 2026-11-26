@@ -15,12 +15,12 @@
  */
 package com.tsurugidb.belayer.webapi.service;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.ZipOutputStream;
 
 import javax.annotation.PostConstruct;
 
@@ -158,10 +158,9 @@ public class BackupRestoreService {
           return downloadPath;
         })
         .sequential()
-        .collect(ZipFileUtil.collectAsZipFile(job.getWorkDir(),
-            fileSystemService.convertToAbsolutePath(job.getUid(),
-                job.getDestDir() + String.format("/backup-%s.zip", job.getJobId())).toString(),
-            zipCompressLevel))
+        .collect(ZipFileUtil.collectAsZipFile(job.getWorkDir(), zipFilePath(job).toString(), zipCompressLevel))
+        // the zip file opened by the collector is not closed by it after an error or a cancel.
+        .doOnDiscard(ZipOutputStream.class, BackupRestoreService::closeQuietly)
         .flatMap(result -> setBackupResult(param.getUid(), param.getJobId(), result))
         .flatMap(this::registerCompletedResult)
         .map(j -> {
@@ -169,6 +168,8 @@ public class BackupRestoreService {
           return j;
         })
         .onErrorResume(ex -> registerFailedResult(job, ex))
+        // canceled: the zip file made so far is not a backup to keep.
+        .doOnCancel(() -> deleteZipFile(job))
         .subscribeOn(Schedulers.fromExecutor(threadPoolTaskExecutor))
         .subscribe();
 
@@ -215,6 +216,7 @@ public class BackupRestoreService {
   private Mono<Job> zipOfflineBackup(BackupJob job) {
     return getBackupFilePaths(job)
         .collect(ZipFileUtil.collectAsZipFile(job.getWorkDir(), zipFilePath(job).toString(), zipCompressLevel))
+        .doOnDiscard(ZipOutputStream.class, BackupRestoreService::closeQuietly)
         .flatMap(result -> {
           // canceled while being zipped: the zip is not a backup to keep either.
           if (job.isCanceledOrCanceling()) {
@@ -237,13 +239,33 @@ public class BackupRestoreService {
    */
   private Mono<Job> discardCanceledBackup(BackupJob job) {
     log.info("backup {} has been canceled: its files are discarded.", job.getJobId());
-    try {
-      Files.deleteIfExists(zipFilePath(job));
-    } catch (IOException ex) {
-      log.warn("failed to delete the zip file of a canceled backup: {}", zipFilePath(job), ex);
-    }
+    deleteZipFile(job);
     fileSystemService.deleteDirectoryWithContent(job.getWorkDir());
     return Mono.just(job);
+  }
+
+  /**
+   * Delete the zip file of a backup that is not completed, if it exists.
+   *
+   * @param job backup job
+   */
+  private void deleteZipFile(BackupJob job) {
+    Path zipFile = zipFilePath(job);
+    try {
+      if (Files.deleteIfExists(zipFile)) {
+        log.info("deleted the zip file of backup {} that is not completed: {}", job.getJobId(), zipFile);
+      }
+    } catch (IOException ex) {
+      log.warn("failed to delete the zip file of backup {}: {}", job.getJobId(), zipFile, ex);
+    }
+  }
+
+  private static void closeQuietly(ZipOutputStream zos) {
+    try {
+      zos.close();
+    } catch (IOException ex) {
+      log.debug("failed to close a zip file", ex);
+    }
   }
 
   private Path zipFilePath(BackupJob job) {
@@ -427,8 +449,7 @@ public class BackupRestoreService {
   private Mono<Job> registerFailedResult(Job job, Throwable th) {
     log.error("error occured. jobId:" + job.getJobId(), th);
     if (Job.TYPE_BACKUP.equals(job.getType())) {
-      var zipFileName = ((BackupJob) job).getDestDir() + String.format("/backup-%s.zip", job.getJobId());
-      new File(zipFileName).delete();
+      deleteZipFile((BackupJob) job);
     }
     jobManager.updateJobStatus(job, JobStatus.FAILED, th);
     return Mono.just(job);

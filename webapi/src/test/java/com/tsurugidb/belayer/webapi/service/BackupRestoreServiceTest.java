@@ -542,6 +542,91 @@ public class BackupRestoreServiceTest {
         assertFalse(Files.exists(zipOf(uid, dirPath)), "zip of a canceled backup: " + zipOf(uid, dirPath));
         assertFalse(Files.exists(job.getWorkDir()), "work dir of a canceled backup: " + job.getWorkDir());
     }
+
+    // BW-53: a failed or canceled online backup leaves no zip in the directory of the user.
+
+    private BackupRestoreRequestParam onlineBackupParam(String uid, String dirPath) {
+        when(dbControlService.isOnline(any(), any())).thenReturn(true);
+        when(systemTime.now()).thenReturn(Instant.parse("2022-06-30T12:00:00.000Z"));
+        when(fileSystemService.createTempDirectory(any())).thenAnswer(invoke -> {
+            Path workDirPath = Path.of(testDir, invoke.getArgument(0, String.class));
+            Files.createDirectories(workDirPath);
+            return workDirPath;
+        });
+        var param = new BackupRestoreRequestParam();
+        param.setJobId(jobId);
+        param.setUid(uid);
+        param.setDirPath(dirPath);
+        return param;
+    }
+
+    /** Paths of the files this JVM has open, on Linux (empty elsewhere). */
+    private static List<String> openFiles() throws IOException {
+        var fdDir = Path.of("/proc/self/fd");
+        var result = new ArrayList<String>();
+        if (!Files.isDirectory(fdDir)) {
+            return result;
+        }
+        try (var fds = Files.list(fdDir)) {
+            for (var fd : (Iterable<Path>) fds::iterator) {
+                try {
+                    result.add(Files.readSymbolicLink(fd).toString());
+                } catch (IOException ex) {
+                    // closed meanwhile
+                }
+            }
+        }
+        return result;
+    }
+
+    @Test
+    public void test_failed_online_backup_leaves_no_zip() throws Exception {        var uid = "test_user";
+        var dirPath = "bk1";
+        var param = onlineBackupParam(uid, dirPath);
+
+        var file1 = Path.of(testDir + "file1.txt");
+        var file2 = Path.of(testDir + "file2.txt");
+        Files.writeString(file1, "test1");
+        Files.writeString(file2, "test2");
+        var backupFiles = List.of(new BackupContext(file1, new SessionStub()), new BackupContext(file2, new SessionStub()));
+        when(tsubakuroService.createBackupTransaction(any())).thenAnswer(invoke -> invoke.getArgument(0));
+        when(tsubakuroService.backupOnline(any())).thenReturn(Flux.fromIterable(backupFiles));
+        // the copy of the second file fails, after the zip file has been opened
+        doAnswer(invoke -> {
+            Path target = invoke.getArgument(0);
+            if (target.endsWith("file2.txt")) {
+                throw new IORuntimeException("copy failed", new IOException("disk full"));
+            }
+            return invoke.callRealMethod();
+        }).when(fileSystemService).copyTo(any(), any());
+
+        var job = backupRestoreService.startBackup(param).block();
+        Thread.sleep(1 * 1000L);
+
+        assertEquals(JobStatus.FAILED, job.getStatus());
+        assertFalse(Files.exists(zipOf(uid, dirPath)), "zip of a failed backup: " + zipOf(uid, dirPath));
+        assertFalse(openFiles().stream().anyMatch(p -> p.contains("backup-" + jobId + ".zip")), "the zip file is still open");
+    }
+
+    @Test
+    public void test_canceled_online_backup_leaves_no_zip() throws Exception {
+        var uid = "test_user";
+        var dirPath = "bk1";
+        var param = onlineBackupParam(uid, dirPath);
+
+        when(tsubakuroService.createBackupTransaction(any())).thenAnswer(invoke -> invoke.getArgument(0));
+        // the backup goes on until it is canceled
+        when(tsubakuroService.backupOnline(any())).thenReturn(Flux.never());
+
+        backupRestoreService.startBackup(param).block();
+        Thread.sleep(500L);
+        backupRestoreService.cancelBackupRestoreJob(Job.TYPE_BACKUP, uid, jobId).block();
+        Thread.sleep(1 * 1000L);
+
+        assertFalse(Files.exists(zipOf(uid, dirPath)), "zip of a canceled backup: " + zipOf(uid, dirPath));
+        assertFalse(openFiles().stream().anyMatch(p -> p.contains("backup-" + jobId + ".zip")), "the zip file is still open");
+    }
+
     /**
      * Clear the disposable of a finished job before comparing it.
      *
