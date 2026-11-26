@@ -16,8 +16,12 @@
 package com.tsurugidb.belayer.webapi.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.when;
 
@@ -461,6 +465,83 @@ public class BackupRestoreServiceTest {
         assertEquals(expectJob, actualJob);
     }
 
+    // BW-52: a canceled offline backup leaves no zip in the directory of the user.
+
+    private BackupRestoreRequestParam offlineBackupParam(String uid, String dirPath) {
+        when(dbControlService.isOnline(any(), any())).thenReturn(false);
+        doNothing().when(dbQuiesceExec).callQuiesce(any());
+        when(systemTime.now()).thenReturn(Instant.parse("2022-06-30T12:00:00.000Z"));
+        when(fileSystemService.createTempDirectory(any())).thenAnswer(invoke -> {
+            Path workDirPath = Path.of(testDir, invoke.getArgument(0, String.class));
+            Files.createDirectories(workDirPath);
+            return workDirPath;
+        });
+        var param = new BackupRestoreRequestParam();
+        param.setJobId(jobId);
+        param.setUid(uid);
+        param.setDirPath(dirPath);
+        return param;
+    }
+
+    private Path zipOf(String uid, String dirPath) {
+        return Path.of(storageRootDir, uid, dirPath, "backup-" + jobId + ".zip");
+    }
+
+    @Test
+    public void test_canceled_offline_backup_is_not_zipped() throws Exception {
+        var uid = "test_user";
+        var dirPath = "bk1";
+        var param = offlineBackupParam(uid, dirPath);
+        Files.createDirectories(zipOf(uid, dirPath).getParent());
+
+        // the command writes a part of the backup, and the job is canceled meanwhile
+        when(offlineBackupExec.backupOffline(any())).thenAnswer(invoke -> {
+            BackupJob job = invoke.getArgument(0, BackupJob.class);
+            Files.writeString(job.getWorkDir().resolve("partial.dat"), "partial");
+            backupRestoreService.cancelBackupRestoreJob(Job.TYPE_BACKUP, uid, jobId);
+            return job;
+        });
+
+        var job = backupRestoreService.startBackup(param).block();
+        Thread.sleep(1 * 1000L);
+
+        assertEquals(JobStatus.CANCELED, job.getStatus());
+        assertEquals(null, job.getZipFilePath());
+        assertFalse(Files.exists(zipOf(uid, dirPath)), "zip of a canceled backup: " + zipOf(uid, dirPath));
+        assertFalse(Files.exists(job.getWorkDir()), "work dir of a canceled backup: " + job.getWorkDir());
+    }
+
+    @Test
+    public void test_offline_backup_canceled_while_zipped_leaves_no_zip() throws Exception {
+        var uid = "test_user";
+        var dirPath = "bk1";
+        var param = offlineBackupParam(uid, dirPath);
+        Files.createDirectories(zipOf(uid, dirPath).getParent());
+
+        when(offlineBackupExec.backupOffline(any())).thenAnswer(invoke -> {
+            BackupJob job = invoke.getArgument(0, BackupJob.class);
+            Files.writeString(job.getWorkDir().resolve("complete.dat"), "complete");
+            return job;
+        });
+        // the job is canceled when the zip is about to be made
+        var canceled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        doAnswer(invoke -> {
+            var path = invoke.callRealMethod();
+            String target = invoke.getArgument(1);
+            if (target.endsWith(".zip") && canceled.compareAndSet(false, true)) {
+                backupRestoreService.cancelBackupRestoreJob(Job.TYPE_BACKUP, uid, jobId);
+            }
+            return path;
+        }).when(fileSystemService).convertToAbsolutePath(eq(uid), anyString());
+
+        var job = backupRestoreService.startBackup(param).block();
+        Thread.sleep(1 * 1000L);
+
+        assertEquals(JobStatus.CANCELED, job.getStatus());
+        assertEquals(null, job.getZipFilePath());
+        assertFalse(Files.exists(zipOf(uid, dirPath)), "zip of a canceled backup: " + zipOf(uid, dirPath));
+        assertFalse(Files.exists(job.getWorkDir()), "work dir of a canceled backup: " + job.getWorkDir());
+    }
     /**
      * Clear the disposable of a finished job before comparing it.
      *

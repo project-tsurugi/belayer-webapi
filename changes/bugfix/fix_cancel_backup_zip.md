@@ -1,0 +1,1 @@
+* fix the cancel of an offline backup, which went on to zip the partial backup into the directory of the user as `backup-<jobId>.zip`, a name that does not tell it from a complete backup, and showed its path as the `zipFilePath` of the canceled job. The partial files are now discarded, and a zip made while the job was being canceled is removed.

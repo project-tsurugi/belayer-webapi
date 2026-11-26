@@ -203,22 +203,52 @@ public class BackupRestoreService {
 
     Mono.just(job)
         .map(this::startBackupInOffline)
-        .flatMapMany(this::getBackupFilePaths)
-        .collect(ZipFileUtil.collectAsZipFile(job.getWorkDir(),
-            fileSystemService.convertToAbsolutePath(job.getUid(),
-                job.getDestDir() + String.format("/backup-%s.zip", job.getJobId())).toString(),
-            zipCompressLevel))
-        .flatMap(result -> setBackupResult(param.getUid(), param.getJobId(), result))
-        .flatMap(this::registerCompletedResult)
-        .map(j -> {
-          fileSystemService.deleteDirectoryWithContent(((BackupJob) j).getWorkDir());
-          return j;
-        })
+        // a canceled backup is partial: do not zip it.
+        .flatMap(j -> j.isCanceledOrCanceling() ? discardCanceledBackup(j) : zipOfflineBackup(j))
         .onErrorResume(ex -> registerFailedResult(job, ex))
         .subscribeOn(Schedulers.fromExecutor(threadPoolTaskExecutor))
         .subscribe();
 
     return Mono.just(job);
+  }
+
+  private Mono<Job> zipOfflineBackup(BackupJob job) {
+    return getBackupFilePaths(job)
+        .collect(ZipFileUtil.collectAsZipFile(job.getWorkDir(), zipFilePath(job).toString(), zipCompressLevel))
+        .flatMap(result -> {
+          // canceled while being zipped: the zip is not a backup to keep either.
+          if (job.isCanceledOrCanceling()) {
+            return discardCanceledBackup(job);
+          }
+          return setBackupResult(job.getUid(), job.getJobId(), result)
+              .flatMap(this::registerCompletedResult)
+              .map(j -> {
+                fileSystemService.deleteDirectoryWithContent(((BackupJob) j).getWorkDir());
+                return j;
+              });
+        });
+  }
+
+  /**
+   * Remove what a canceled offline backup has made: the work directory, and the zip file if it has been made.
+   *
+   * @param job canceled job
+   * @return the job
+   */
+  private Mono<Job> discardCanceledBackup(BackupJob job) {
+    log.info("backup {} has been canceled: its files are discarded.", job.getJobId());
+    try {
+      Files.deleteIfExists(zipFilePath(job));
+    } catch (IOException ex) {
+      log.warn("failed to delete the zip file of a canceled backup: {}", zipFilePath(job), ex);
+    }
+    fileSystemService.deleteDirectoryWithContent(job.getWorkDir());
+    return Mono.just(job);
+  }
+
+  private Path zipFilePath(BackupJob job) {
+    return fileSystemService.convertToAbsolutePath(job.getUid(),
+        job.getDestDir() + String.format("/backup-%s.zip", job.getJobId()));
   }
 
   /**
