@@ -174,8 +174,8 @@ public class JobManager implements DisposableBean {
 
     var target = targetJob.get();
     synchronized (target) {
-      // skip update when job has already canceled.
-      if (target.getStatus() != JobStatus.CANCELED) {
+      // skip update when job has already canceled, or is being canceled.
+      if (!target.isCanceledOrCanceling()) {
         target.setStatus(jobStatus);
         target.setProgress(Job.PROGRESS_COMPLETED);
 
@@ -193,6 +193,11 @@ public class JobManager implements DisposableBean {
 
   /**
    * Cancel job.
+   *
+   * The work of the job is stopped first, and the status becomes CANCELED after that. For a job that
+   * runs an external command (offline backup, restore), this waits until the command and its
+   * descendants have ended (see {@link com.tsurugidb.belayer.webapi.exec.DisposableProcess}), so that
+   * a CANCELED job no longer touches the database.
    *
    * @param type  backup or restore
    * @param uid   Uer ID
@@ -217,14 +222,24 @@ public class JobManager implements DisposableBean {
         throw new BadRequestException(String.format("Can't cancel job. status=%s", status),
             String.format("Can't cancel job. status=%s", status), null);
       }
+      // from here on, the end of the work is not reported as a failure or a completion.
+      job.setCancelRequested(true);
+    }
 
-      // cancel job if alived.
-      log.debug("cancel job:" + job);
-      job.setStatus(JobStatus.CANCELED);
-      job.setProgress(Job.PROGRESS_COMPLETED);
-      job.setEndTime(systemTime.now());
+    // stop the work without holding the lock of the job: the monitoring thread takes the lock to
+    // update the progress while the command is being stopped.
+    log.debug("cancel job:" + job);
+    try {
       job.cancelJob();
-      job.close();
+    } finally {
+      synchronized (job) {
+        if (job.getStatus() == JobStatus.RUNNING) {
+          job.setStatus(JobStatus.CANCELED);
+          job.setProgress(Job.PROGRESS_COMPLETED);
+          job.setEndTime(systemTime.now());
+          job.close();
+        }
+      }
     }
     requestSave();
     return job;

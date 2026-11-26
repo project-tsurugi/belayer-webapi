@@ -277,4 +277,67 @@ public class JobManagerTest {
         manager.dumpJobListToJson();
         assertTrue(readJson().contains("COMPLETED"));
     }
+
+    // BW-51: the job becomes CANCELED only after its work has been stopped.
+
+    @Test
+    public void test_cancel_marks_canceled_after_the_work_stopped() throws Exception {
+        var manager = newManager();
+        var job = newJob("job1");
+        List<JobStatus> statusWhileStopping = new ArrayList<>();
+        job.setDisposable(new reactor.core.Disposable() {
+            @Override
+            public void dispose() {
+                statusWhileStopping.add(job.getStatus());
+                // the end of the work is reported while it is being stopped: it is ignored
+                manager.updateJobStatus(job, JobStatus.FAILED, new RuntimeException("killed"));
+                statusWhileStopping.add(job.getStatus());
+            }
+        });
+        manager.registerJob(job);
+
+        var canceled = manager.cancelJob(Job.TYPE_DUMP, UID, "job1");
+
+        assertEquals(List.of(JobStatus.RUNNING, JobStatus.RUNNING), statusWhileStopping);
+        assertEquals(JobStatus.CANCELED, canceled.getStatus());
+        assertEquals(null, canceled.getErrorMessage());
+        assertEquals(Job.PROGRESS_COMPLETED, canceled.getProgress());
+    }
+
+    @Test
+    public void test_cancel_does_not_hold_the_lock_of_the_job_while_stopping() throws Exception {
+        var manager = newManager();
+        var job = newJob("job1");
+        job.setDisposable(new reactor.core.Disposable() {
+            @Override
+            public void dispose() {
+                // another thread (the monitoring thread updating the progress) takes the lock of the job
+                var other = CompletableFuture.runAsync(() -> job.setProgress(50));
+                try {
+                    other.get(3, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception ex) {
+                    throw new AssertionError("the lock of the job was held while stopping", ex);
+                }
+            }
+        });
+        manager.registerJob(job);
+
+        assertEquals(JobStatus.CANCELED, manager.cancelJob(Job.TYPE_DUMP, UID, "job1").getStatus());
+    }
+
+    @Test
+    public void test_cancel_marks_canceled_even_if_stopping_fails() throws Exception {
+        var manager = newManager();
+        var job = newJob("job1");
+        job.setDisposable(new reactor.core.Disposable() {
+            @Override
+            public void dispose() {
+                throw new IllegalStateException("failed to stop");
+            }
+        });
+        manager.registerJob(job);
+
+        assertThrows(IllegalStateException.class, () -> manager.cancelJob(Job.TYPE_DUMP, UID, "job1"));
+        assertEquals(JobStatus.CANCELED, job.getStatus());
+    }
 }
