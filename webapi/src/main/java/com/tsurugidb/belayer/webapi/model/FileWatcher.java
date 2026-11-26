@@ -16,6 +16,7 @@
 package com.tsurugidb.belayer.webapi.model;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.WatchKey;
@@ -34,7 +35,8 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * Watcher of a single monitoring file.
  *
- * Each line appended to the file is parsed as JSON into an ExecStatus.
+ * Each line appended to the file is parsed as JSON into an ExecStatus. A line is read once it
+ * ends with a newline. A line that is not an ExecStatus is logged and skipped.
  */
 @Data
 @Slf4j
@@ -111,25 +113,64 @@ public class FileWatcher {
         monitoringManager.removeFileWatcher(this);
     }
 
-    private void consumeLines(Path filePath) {
+    void consumeLines(Path filePath) {
         // note: use absolute path instead of file path.
-        try (var lines = Files.lines(targetFilePath)) {
-            lines.skip(lineCounter.get())
-                    .forEach(line -> {
-                        log.debug("monitor file line:" + line);
-                        synchronized (this) {
-                            if (this.execStatus == null || !this.execStatus.isFreezed()) {
-                                this.execStatus = parseLine(line);
-                                lineCounter.incrementAndGet();
-                                if (callback != null) {
-                                    callback.accept(execStatus);
-                                }
-                            }
-                        }
-                    });
+        String content;
+        try {
+            content = new String(Files.readAllBytes(targetFilePath), StandardCharsets.UTF_8);
         } catch (IOException ex) {
             throw new IORuntimeException("I/O Exception occurred while file watching.", ex);
         }
+
+        // Only the text up to the last newline is complete. A line without its newline yet is
+        // still being written: leave it to a later notification instead of parsing a part of it.
+        int end = content.lastIndexOf('\n');
+        if (end < 0) {
+            return;
+        }
+        String[] lines = content.substring(0, end).split("\n", -1);
+
+        synchronized (this) {
+            for (int i = (int) lineCounter.get(); i < lines.length; i++) {
+                if (this.execStatus != null && this.execStatus.isFreezed()) {
+                    return;
+                }
+                lineCounter.incrementAndGet();
+                consumeLine(stripCarriageReturn(lines[i]));
+            }
+        }
+    }
+
+    // Must be called while holding the lock of this watcher.
+    private void consumeLine(String line) {
+        log.debug("monitor file line:" + line);
+        if (line.isBlank()) {
+            return;
+        }
+
+        // A line that cannot be read must not stop the watching: the monitoring manager has a
+        // single thread for every watcher, so an exception here would stop the other jobs too.
+        ExecStatus status;
+        try {
+            status = parseLine(line);
+        } catch (IORuntimeException ex) {
+            log.warn("Skipped a line of the monitoring file that is not an ExecStatus. file:{}, line:{}",
+                    targetFilePath, line, ex);
+            return;
+        }
+
+        this.execStatus = status;
+        if (callback != null) {
+            try {
+                callback.accept(status);
+            } catch (RuntimeException ex) {
+                log.warn("Failed to handle a line of the monitoring file. file:{}, line:{}", targetFilePath, line, ex);
+            }
+        }
+    }
+
+    private static String stripCarriageReturn(String line) {
+        return line.endsWith("\r") ? line.substring(0, line.length() - 1) : line;
     }
 
     ExecStatus parseLine(String line) {
