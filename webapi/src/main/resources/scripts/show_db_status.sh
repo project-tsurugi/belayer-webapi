@@ -6,6 +6,9 @@ CONFFILE=$4
 # The authentication token is not an argument: tgctl and tgha take it from the
 # environment variable TSURUGI_AUTH_TOKEN, which DbStatusExec sets and this
 # script passes on.
+#
+# The standard output carries only the JSON of the status, printed last. The
+# output of the commands goes to the standard error, which DbStatusExec logs.
 
 # Debug log. Written only when Belayer logs at DEBUG, in which case
 # DbStatusExec sets BELAYER_SCRIPT_DEBUG=true. The auth token is never
@@ -19,7 +22,7 @@ debug_log() {
 
 debug_log "${TSURUGI_TGCTL_COMMAND} ${TSURUGI_TGHA_COMMAND} ${OUTFILE} ${CONFFILE}"
 
-"${TSURUGI_TGCTL_COMMAND}" status --conf "${CONFFILE}" --monitor "${OUTFILE}"
+"${TSURUGI_TGCTL_COMMAND}" status --conf "${CONFFILE}" --monitor "${OUTFILE}" >&2
 # kind=data status=<value>  key=status
 OUT_JSON=$(cat "${OUTFILE}" | jq -s '.[]|select(.format == "status")|{status: .status}')
 STATUS=$(echo $OUT_JSON | jq -r ".status")
@@ -40,7 +43,7 @@ if [ "$STATUS" != "running" ]; then
   exit
 fi
 
-"${TSURUGI_TGHA_COMMAND}" mode show --conf "${CONFFILE}" --monitor "${OUTFILE}"
+"${TSURUGI_TGHA_COMMAND}" mode show --conf "${CONFFILE}" --monitor "${OUTFILE}" >&2
 # key=mode
 # key=master.replication_status
 # key=replica.replication_status
@@ -61,7 +64,7 @@ else
     OUT_JSON=$(echo $OUT_JSON | jq ".|= .+$ITEM_JSON")
 fi
 
-"${TSURUGI_TGHA_COMMAND}" database version --conf "${CONFFILE}" --monitor "${OUTFILE}"
+"${TSURUGI_TGHA_COMMAND}" database version --conf "${CONFFILE}" --monitor "${OUTFILE}" >&2
 ITEM_JSON=$(cat "${OUTFILE}" | jq -s '.|map(select(.key == "version"))|map({key:.key, value:.value})|from_entries|{wal_version: .version}')
 OUT_JSON=$(echo $OUT_JSON | jq ".|= .+$ITEM_JSON")
 
