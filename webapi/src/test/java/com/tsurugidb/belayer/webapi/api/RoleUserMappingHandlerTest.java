@@ -34,6 +34,7 @@ import org.springframework.web.reactive.function.server.ServerResponse;
 import com.tsurugidb.belayer.webapi.config.RouterPath;
 import com.tsurugidb.belayer.webapi.dto.ErrorResult;
 import com.tsurugidb.belayer.webapi.exception.InvalidSettingException;
+import com.tsurugidb.belayer.webapi.exception.IORuntimeException;
 import com.tsurugidb.belayer.webapi.security.RoleConfig;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK)
@@ -107,5 +108,20 @@ public class RoleUserMappingHandlerTest {
         .expectStatus().isBadRequest()
         .expectBody(ErrorResult.class)
         .isEqualTo(new ErrorResult("Bad request format. test"));
+  }
+
+  @Test
+  public void testUpdate_SaveFailed() throws Exception {
+    String param = "{\"ROLE_ADMIN\":[\".*\"]}";
+
+    Mockito.doThrow(new IORuntimeException("cannot save", new java.io.IOException("disk full")))
+        .when(roleConfig).applyConfByJson(anyString());
+
+    client.post().uri(RouterPath.UPDATE_ROLE_USER_MAPPING_API.getPath())
+        .bodyValue(param)
+        .exchange()
+        .expectStatus().is5xxServerError()
+        .expectBody(ErrorResult.class)
+        .isEqualTo(new ErrorResult("Failed to save the role-user mapping. The mapping is not changed."));
   }
 }
