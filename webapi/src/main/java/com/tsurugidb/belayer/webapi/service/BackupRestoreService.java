@@ -31,6 +31,7 @@ import org.springframework.stereotype.Component;
 
 import com.tsurugidb.belayer.webapi.dto.BackupJob;
 import com.tsurugidb.belayer.webapi.dto.BackupRestoreRequestParam;
+import com.tsurugidb.belayer.webapi.dto.ExecStatus;
 import com.tsurugidb.belayer.webapi.dto.Job;
 import com.tsurugidb.belayer.webapi.dto.Job.JobStatus;
 import com.tsurugidb.belayer.webapi.dto.RestoreJob;
@@ -284,10 +285,45 @@ public class BackupRestoreService {
     // call "oltp quiesce"
     dbQuiesceExec.callQuiesce(job);
 
-    // call "oltp backup"
-    job = offlineBackupExec.backupOffline(job);
+    // The database runs in quiesce mode only for this backup: shut it down as soon as the backup
+    // command ends, whether it succeeded, failed or was canceled. When the quiesce itself failed,
+    // the database is not shut down, since it may be one started by someone else in the meantime.
+    try {
+      // call "oltp backup"
+      return offlineBackupExec.backupOffline(job);
+    } finally {
+      shutdownQuiescedDatabase(job);
+    }
+  }
 
-    return job;
+  /**
+   * Shut down the database started in quiesce mode for an offline backup.
+   *
+   * <p>A failure does not fail the job, since the backup files are complete. It is logged and left
+   * in the output of the job instead.</p>
+   *
+   * @param job Job
+   */
+  private void shutdownQuiescedDatabase(BackupJob job) {
+    String detail;
+    try {
+      ExecStatus status = dbControlService.shutdownDatabase(job.getJobId(), (String) job.getCredentials());
+      if (status != null && ExecStatus.STATUS_SUCCESS.equals(status.getStatus())) {
+        log.debug("shut down the database after the offline backup. jobId:" + job.getJobId());
+        return;
+      }
+      detail = status == null ? "status:unknown"
+          : "status:" + status.getStatus() + ", message:" + status.getMessage();
+    } catch (RuntimeException ex) {
+      log.warn("error while shutting down the database after the offline backup. jobId:" + job.getJobId(), ex);
+      detail = ex.getMessage();
+    }
+    var msg = "failed to shut down the database after the offline backup (" + detail
+        + "). it may still be running in quiesce mode.";
+    log.warn(msg + " jobId:" + job.getJobId());
+    synchronized (job) {
+      job.setOutput(msg);
+    }
   }
 
   private Flux<String> getBackupFilePaths(BackupJob job) {

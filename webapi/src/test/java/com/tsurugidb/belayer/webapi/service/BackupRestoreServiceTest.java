@@ -17,12 +17,16 @@ package com.tsurugidb.belayer.webapi.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.File;
@@ -50,12 +54,14 @@ import org.springframework.boot.test.mock.mockito.SpyBean;
 import com.tsurugidb.belayer.webapi.dto.BackupContext;
 import com.tsurugidb.belayer.webapi.dto.BackupJob;
 import com.tsurugidb.belayer.webapi.dto.BackupRestoreRequestParam;
+import com.tsurugidb.belayer.webapi.dto.ExecStatus;
 import com.tsurugidb.belayer.webapi.dto.Job;
 import com.tsurugidb.belayer.webapi.dto.Job.JobStatus;
 import com.tsurugidb.belayer.webapi.dto.RestoreJob;
 import com.tsurugidb.belayer.webapi.exception.BadRequestException;
 import com.tsurugidb.belayer.webapi.exception.IORuntimeException;
 import com.tsurugidb.belayer.webapi.exception.NotFoundException;
+import com.tsurugidb.belayer.webapi.exception.ProcessExecException;
 import com.tsurugidb.belayer.webapi.exec.DbQuiesceExec;
 import com.tsurugidb.belayer.webapi.exec.DbRestoreExec;
 import com.tsurugidb.belayer.webapi.exec.OfflineBackupExec;
@@ -284,6 +290,7 @@ public class BackupRestoreServiceTest {
         });
 
         when(offlineBackupExec.backupOffline(any())).thenReturn(expectJob);
+        when(dbControlService.shutdownDatabase(any(), any())).thenReturn(finishStatus(ExecStatus.STATUS_SUCCESS));
 
         var param = new BackupRestoreRequestParam();
         param.setJobId(jobId);
@@ -296,6 +303,117 @@ public class BackupRestoreServiceTest {
         var actualJob = withoutDisposable(actualResult.block());
 
         assertEquals(expectJob, actualJob);
+
+        // the database started in quiesce mode is shut down after the backup
+        var inOrder = Mockito.inOrder(dbQuiesceExec, offlineBackupExec, dbControlService);
+        inOrder.verify(dbQuiesceExec).callQuiesce(any());
+        inOrder.verify(offlineBackupExec).backupOffline(any());
+        inOrder.verify(dbControlService).shutdownDatabase(eq(jobId), any());
+    }
+
+    @Test
+    public void test_startBackup_offline_shutdown_after_failed_backup() throws Exception {
+        var id = "jid_offline_failed";
+        prepareOfflineBackup();
+        when(offlineBackupExec.backupOffline(any()))
+                .thenThrow(new ProcessExecException("Process execution failed.", null));
+        when(dbControlService.shutdownDatabase(any(), any())).thenReturn(finishStatus(ExecStatus.STATUS_SUCCESS));
+
+        var job = backupRestoreService.startBackup(offlineParam(id)).block();
+        Thread.sleep(1 * 1000L);
+
+        verify(dbControlService).shutdownDatabase(eq(id), any());
+        assertEquals(JobStatus.FAILED, job.getStatus());
+    }
+
+    @Test
+    public void test_startBackup_offline_shutdown_after_canceled_backup() throws Exception {
+        var id = "jid_offline_canceled";
+        var uid = "test_user";
+        prepareOfflineBackup();
+        when(offlineBackupExec.backupOffline(any())).thenAnswer(invoke -> {
+            // canceled while the backup command runs: the command returns without an error
+            backupRestoreService.cancelBackupRestoreJob(Job.TYPE_BACKUP, uid, id);
+            return invoke.getArgument(0);
+        });
+        when(dbControlService.shutdownDatabase(any(), any())).thenReturn(finishStatus(ExecStatus.STATUS_SUCCESS));
+
+        var job = backupRestoreService.startBackup(offlineParam(id)).block();
+        Thread.sleep(1 * 1000L);
+
+        verify(dbControlService).shutdownDatabase(eq(id), any());
+        assertEquals(JobStatus.CANCELED, job.getStatus());
+    }
+
+    @Test
+    public void test_startBackup_offline_no_shutdown_after_failed_quiesce() throws Exception {
+        var id = "jid_offline_quiesce_failed";
+        prepareOfflineBackup();
+        doThrow(new ProcessExecException("Process execution failed.", null)).when(dbQuiesceExec).callQuiesce(any());
+
+        var job = backupRestoreService.startBackup(offlineParam(id)).block();
+        Thread.sleep(1 * 1000L);
+
+        // the database may be one started by someone else
+        verify(offlineBackupExec, never()).backupOffline(any());
+        verify(dbControlService, never()).shutdownDatabase(any(), any());
+        assertEquals(JobStatus.FAILED, job.getStatus());
+    }
+
+    @Test
+    public void test_startBackup_offline_completed_when_shutdown_failed() throws Exception {
+        var id = "jid_offline_shutdown_failed";
+        prepareOfflineBackup();
+        when(offlineBackupExec.backupOffline(any())).thenAnswer(invoke -> invoke.getArgument(0));
+        when(dbControlService.shutdownDatabase(any(), any())).thenReturn(finishStatus(ExecStatus.STATUS_FAILURE));
+
+        var job = backupRestoreService.startBackup(offlineParam(id)).block();
+        Thread.sleep(1 * 1000L);
+
+        assertEquals(JobStatus.COMPLETED, job.getStatus());
+        assertTrue(job.getOutput().startsWith("failed to shut down the database after the offline backup"),
+                job.getOutput());
+    }
+
+    @Test
+    public void test_startBackup_offline_completed_when_shutdown_threw() throws Exception {
+        var id = "jid_offline_shutdown_threw";
+        prepareOfflineBackup();
+        when(offlineBackupExec.backupOffline(any())).thenAnswer(invoke -> invoke.getArgument(0));
+        when(dbControlService.shutdownDatabase(any(), any()))
+                .thenThrow(new ProcessExecException("Process execution failed.", null));
+
+        var job = backupRestoreService.startBackup(offlineParam(id)).block();
+        Thread.sleep(1 * 1000L);
+
+        assertEquals(JobStatus.COMPLETED, job.getStatus());
+        assertTrue(job.getOutput().startsWith("failed to shut down the database after the offline backup"),
+                job.getOutput());
+    }
+
+    private void prepareOfflineBackup() {
+        when(dbControlService.isOnline(any(), any())).thenReturn(false);
+        when(systemTime.now()).thenReturn(Instant.parse("2022-06-30T12:00:00.000Z"));
+        when(fileSystemService.createTempDirectory(any())).thenAnswer(invoke -> {
+            Path workDirPath = Path.of(testDir, invoke.getArgument(0, String.class));
+            Files.createDirectories(workDirPath);
+            return workDirPath;
+        });
+    }
+
+    private static BackupRestoreRequestParam offlineParam(String id) {
+        var param = new BackupRestoreRequestParam();
+        param.setJobId(id);
+        param.setUid("test_user");
+        param.setDirPath("bk1");
+        return param;
+    }
+
+    private static ExecStatus finishStatus(String status) {
+        var execStatus = new ExecStatus();
+        execStatus.setKind(ExecStatus.KIND_FINISH);
+        execStatus.setStatus(status);
+        return execStatus;
     }
 
     @Test

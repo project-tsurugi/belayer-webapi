@@ -1,0 +1,33 @@
+[Unit]
+Description=Tsurugi Database (##TSURUGI_CONF##)
+After=network-online.target ##AUTH_UNIT##
+Wants=network-online.target ##AUTH_UNIT##
+
+[Service]
+# tgctl start returns when the database is up and leaves tsurugidb running,
+# which systemd takes as the main process.
+Type=forking
+User=##SERVICE_USER##
+Group=##SERVICE_GROUP##
+Environment=TSURUGI_HOME=##TSURUGI_HOME##
+# The unit starts the TsurugiDB normally, or in quiesce mode for an offline
+# backup of Belayer: bin/tgctl_dispatch.sh then writes
+# TSURUGIDB_START_ARGS="quiesce --label <label>" to the file below right before
+# it starts the unit. The file is removed once read, so that the next start
+# (at boot, for example) is a normal one again. "tgctl quiesce" returns and
+# leaves tsurugidb running as "tgctl start" does, and both stop by shutdown.
+Environment="TSURUGIDB_START_ARGS=start --timeout 0"
+EnvironmentFile=-##START_ENV_FILE##
+ExecStart=##TSURUGI_HOME##/bin/tgctl $TSURUGIDB_START_ARGS --conf ##TSURUGI_CONF##
+ExecStartPost=/bin/rm -f ##START_ENV_FILE##
+ExecStop=##TSURUGI_HOME##/bin/tgctl shutdown --conf ##TSURUGI_CONF## --timeout 0
+ExecStopPost=/bin/rm -f ##START_ENV_FILE##
+Restart=no
+# Starting may take long to recover the database, and stopping waits for the
+# shutdown rather than killing the database.
+TimeoutStartSec=infinity
+TimeoutStopSec=infinity
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
