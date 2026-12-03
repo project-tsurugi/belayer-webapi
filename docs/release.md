@@ -1,5 +1,45 @@
 # Change Log
 
+## ver 1.5.5 (Since ver 1.5.4)
+
+### Breaking changes
+
+* split the installation into three steps: `apt-install.sh` (root; installs Java, `jq`, Python 3 and `curl` when missing), `install.sh` (the user that runs the TsurugiDB) and `systemd/register_service.sh` (root; only to run Belayer as a systemd service).
+    * `install.sh` no longer needs root and registers no service. Run it as the user that runs the TsurugiDB; a user that cannot write to `$TSURUGI_HOME/bin` gets an error. `systemd/add_service.sh` is removed.
+    * the install directory defaults to the directory that holds the TsurugiDB (`/usr/lib` for `/usr/lib/tsurugi`, as before), and the storage root to `<install dir>/storage`, which `install.sh` creates and writes to `config/tsurugi-belayer.conf`. As the install directory is one per version, the default storage root does not carry over to a newer version: keep it outside the install directory with `--storage` and give the newer version the same one. Coming from an earlier version (storage root `/opt/belayer/storage`, owned by root, by default), give that directory to the user that runs the TsurugiDB and pass it with `--storage`.
+    * the unit of Belayer runs as the owner of the install directory (`User=` / `Group=`; root before). `register_service.sh` stops when the TsurugiDB belongs to another user.
+    * a re-install of the same version keeps the files already in `config/`.
+* the offline backup now shuts down the TsurugiDB when the backup command ends, whether it succeeds, fails or is canceled. It used to leave the TsurugiDB running in quiesce mode after the backup. Start the TsurugiDB again (for example with `/api/db/start`) to use it after an offline backup.
+
+### Feature improvements
+
+* add `systemd/register_service.sh`, which registers Belayer and the TsurugiDB as systemd services. The TsurugiDB runs in a unit of its own (`tsurugidb-<name>.service`), and Belayer starts it with `sudo systemctl start` of that unit; a sudoers entry lets the user run that command, and nothing else, without a password. `--with-auth-server` also registers the authentication server (harinoki), `--tsurugidb-only` the TsurugiDB alone. `systemd/unregister_service.sh` removes them.
+* add `--tsurugi-home`, `--tsurugi-conf`, `--storage`, `--port` and `--management-port` to `install.sh`. It writes `TSURUGI_URL` from `[ipc_endpoint] database_name` of the configuration of the TsurugiDB. For several TsurugiDBs on one node, install one Belayer for each as its user, with other ports and another service name (`--name`).
+* set `TSURUGI_TGCTL_COMMAND` to `bin/tgctl_dispatch.sh`, which decides how the TsurugiDB is started and passes everything else on to `tgctl_w` (`BELAYER_TGCTL_DELEGATE`). Without systemd, it starts the TsurugiDB in a session and process group of its own.
+* start the TsurugiDB in quiesce mode for an offline backup through the systemd unit of the TsurugiDB (`tsurugidb-<name>.service`, registered by `register_service.sh`), as the TsurugiDB started normally, so that it no longer runs in the service of Belayer. Without systemd, it is started in a session and process group of its own.
+
+### Bug fixes
+
+* fix the TsurugiDB started through Belayer, which stopped together with the systemd service of Belayer (stop, restart or crash). Registered with `register_service.sh`, the TsurugiDB runs in a service of its own.
+* fix `--prefix` of `install.sh`, which took any argument as the install directory.
+* fix the monitoring of the jobs, which stopped for every job until a restart when a monitoring file had a line that was not a JSON status (or was read before its writer finished it). Such a line is now logged as a warning and skipped, and a line is read only after its newline is written.
+* fix the update of the role-user mapping, which accepted a user ID pattern that is not a valid regular expression. Such a mapping made the authentication fail for every user, even after a restart, and could not be undone with the API. The update now rejects it with 400.
+* fix the update of the role-user mapping, which returned 500 when the mapping could not be saved to the file but applied the new mapping anyway until a restart. The mapping is now applied only after it is saved.
+* stop the server at startup with a message when the saved role-user mapping file is invalid, instead of starting with a mapping that fails every authentication. A failure to save the default mapping at startup is now a warning instead of a startup failure.
+* fix the DB status API, which failed when `tgctl` wrote a warning to the standard error (e.g. about a section of `tsurugi.ini` that the TsurugiDB does not know). The starts of a backup and a restore, which check the DB status, failed too. The standard error of the status command is now logged as a warning instead of being parsed with the status, and the status script prints nothing but the status to the standard output.
+* fix the cancel of an offline backup and a restore, which stopped only the wrapper command (`tgctl_w`) and left `tgctl` running. A canceled restore could go on writing the data of the TsurugiDB. The cancel now stops the command with all of its descendants (SIGTERM, then SIGKILL after 10 seconds) and marks the job CANCELED after they have ended, so the cancel API may take up to about 15 seconds to respond. The same applies to the jobs canceled when the server stops.
+    * A canceled restore leaves the data of the TsurugiDB partly restored. Do not start the TsurugiDB on it; run the restore again.
+* fix the cancel of an offline backup, which went on to zip the partial backup into the directory of the user as `backup-<jobId>.zip`, a name that does not tell it from a complete backup, and showed its path as the `zipFilePath` of the canceled job. The partial files are now discarded, and a zip made while the job was being canceled is removed.
+* fix the cleanup of a failed or canceled online backup, which left the zip file made so far in the directory of the user (the cleanup of a failed backup looked for it at a wrong path, and a cancel did not clean up at all) and kept the file open. The zip file is now closed and removed.
+
+### Misc changes
+
+* update tsubakuro dependencies to version 1.17.0.
+
+### Full Changelog
+
+https://github.com/project-tsurugi/belayer-webapi/compare/1.5.4...1.5.5
+
 ## ver 1.5.4 (Since ver 1.5.3)
 
 ### Breaking changes
