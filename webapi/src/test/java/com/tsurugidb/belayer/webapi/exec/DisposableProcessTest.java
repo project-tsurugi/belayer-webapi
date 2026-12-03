@@ -65,7 +65,8 @@ public class DisposableProcessTest {
     private static void assertAllEnded(Process process, List<ProcessHandle> descendants) {
         assertFalse(process.isAlive());
         for (var handle : descendants) {
-            assertFalse(handle.isAlive(), "process " + handle.pid() + " is still alive");
+            // a descendant reparented to a PID 1 that does not reap (a CI job container) stays a zombie
+            assertFalse(DisposableProcess.isRunning(handle), "process " + handle.pid() + " is still running");
         }
     }
 
@@ -112,6 +113,20 @@ public class DisposableProcessTest {
 
         assertAllEnded(process, descendants);
         assertTrue(elapsedMillis >= 500, "SIGKILL was sent before the grace period: " + elapsedMillis + "ms");
+    }
+
+    @Test
+    public void test_zombie_is_not_running() throws Exception {
+        // the exec'd sleep never reaps its background child, which becomes a zombie when it ends
+        var process = start(1, "bash", "-c", "sleep 0.1 & exec sleep 1000");
+        var zombie = process.descendants().findFirst().orElseThrow();
+        for (int i = 0; i < 100 && DisposableProcess.isRunning(zombie); i++) {
+            Thread.sleep(50);
+        }
+
+        assertTrue(zombie.isAlive(), "ProcessHandle.isAlive() reports a zombie as alive");
+        assertFalse(DisposableProcess.isRunning(zombie));
+        assertTrue(DisposableProcess.isRunning(process.toHandle()));
     }
 
     @Test
