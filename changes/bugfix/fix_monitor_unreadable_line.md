@@ -1,1 +1,0 @@
-* fix the monitoring of the jobs, which stopped for every job until a restart when a monitoring file had a line that was not a JSON status (or was read before its writer finished it). Such a line is now logged as a warning and skipped, and a line is read only after its newline is written.

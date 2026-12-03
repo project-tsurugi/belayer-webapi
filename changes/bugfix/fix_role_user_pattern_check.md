@@ -1,3 +1,0 @@
-* fix the update of the role-user mapping, which accepted a user ID pattern that is not a valid regular expression. Such a mapping made the authentication fail for every user, even after a restart, and could not be undone with the API. The update now rejects it with 400.
-* fix the update of the role-user mapping, which returned 500 when the mapping could not be saved to the file but applied the new mapping anyway until a restart. The mapping is now applied only after it is saved.
-* stop the server at startup with a message when the saved role-user mapping file is invalid, instead of starting with a mapping that fails every authentication. A failure to save the default mapping at startup is now a warning instead of a startup failure.

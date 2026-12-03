@@ -1,1 +1,0 @@
-* the offline backup now shuts down the TsurugiDB when the backup command ends, whether it succeeds, fails or is canceled. It used to leave the TsurugiDB running in quiesce mode after the backup. Start the TsurugiDB again (for example with `/api/db/start`) to use it after an offline backup.

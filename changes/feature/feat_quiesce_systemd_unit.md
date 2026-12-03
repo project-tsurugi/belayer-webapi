@@ -1,1 +1,0 @@
-* start the TsurugiDB in quiesce mode for an offline backup through the systemd unit of the TsurugiDB (`tsurugidb-<name>.service`, registered by `register_service.sh`), as the TsurugiDB started normally, so that it no longer runs in the service of Belayer. Without systemd, it is started in a session and process group of its own.
