@@ -151,7 +151,7 @@ public class DisposableProcess implements Disposable {
     }
   }
 
-  private static List<ProcessHandle> waitForExit(List<ProcessHandle> targets, Duration timeout) {
+  private List<ProcessHandle> waitForExit(List<ProcessHandle> targets, Duration timeout) {
     long deadline = System.nanoTime() + timeout.toNanos();
     List<ProcessHandle> remaining = running(targets);
     while (!remaining.isEmpty() && System.nanoTime() < deadline) {
@@ -166,8 +166,22 @@ public class DisposableProcess implements Disposable {
     return remaining;
   }
 
-  private static List<ProcessHandle> running(List<ProcessHandle> handles) {
-    return handles.stream().filter(DisposableProcess::isRunning).collect(Collectors.toList());
+  private List<ProcessHandle> running(List<ProcessHandle> handles) {
+    return handles.stream().filter(this::isRunningOrUnreaped).collect(Collectors.toList());
+  }
+
+  /**
+   * Whether the process has not ended yet, or is the process itself and not yet reaped by this JVM.
+   *
+   * <p>The process itself is a child of this JVM, which reaps it shortly after it ends. Until then
+   * it is a zombie, and {@link Process#isAlive()} still returns {@code true}: wait for the reaping,
+   * so that the process is seen as ended once this disposable returns.</p>
+   */
+  private boolean isRunningOrUnreaped(ProcessHandle handle) {
+    if (handle.pid() == process.pid()) {
+      return process.isAlive();
+    }
+    return isRunning(handle);
   }
 
   private static List<Long> pids(List<ProcessHandle> handles) {
