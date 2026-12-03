@@ -92,7 +92,10 @@ public class DbStatusExec {
   }
 
   /**
-   * run the command and parse its output (stdout and stderr) as JSON.
+   * run the command and parse its standard output as JSON.
+   *
+   * The standard error is not part of the JSON: a warning that a command writes there (such as
+   * tgctl about tsurugi.ini) is logged instead of breaking the status.
    *
    * @param monitoringFile path of the monitoring file passed to the command
    * @param authToken authentication token
@@ -103,21 +106,42 @@ public class DbStatusExec {
     List<String> args = CommandArguments.build(cmdString, tgctl, tgha, monitoringFile, conf);
 
     var pb = new ProcessBuilder(args);
-    // stderr -> stdout
-    pb.redirectErrorStream(true);
     ScriptDebug.apply(pb, log);
     CommandArguments.setAuthToken(pb, authToken);
     String result = null;
+    String error = null;
+    Path errorFile = null;
     try {
+      // A file instead of a pipe: nobody has to read the pipe while the command runs.
+      errorFile = Files.createTempFile("belayer-db-status-", ".err");
+      pb.redirectError(errorFile.toFile());
+
       var proc = pb.start();
       InputStream is = proc.getInputStream();
       result = StreamUtils.copyToString(is, StandardCharsets.UTF_8);
+      proc.waitFor();
+
+      error = Files.readString(errorFile, StandardCharsets.UTF_8);
+      if (!error.isBlank()) {
+        log.warn("The DB status command wrote to the standard error: {}", error.strip());
+      }
 
       return mapper.readValue(result, new TypeReference<DbStatus>() {
       });
 
     } catch (IOException ex) {
-      throw new ProcessExecException("Process execution error caused. out:[" + result + "]", ex);
+      throw new ProcessExecException("Process execution error caused. out:[" + result + "] err:[" + error + "]", ex);
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+      throw new ProcessExecException("Interrupted while waiting for the DB status command.", ex);
+    } finally {
+      if (errorFile != null) {
+        try {
+          Files.deleteIfExists(errorFile);
+        } catch (IOException ex) {
+          log.warn("failed to delete file", ex);
+        }
+      }
     }
 
   }

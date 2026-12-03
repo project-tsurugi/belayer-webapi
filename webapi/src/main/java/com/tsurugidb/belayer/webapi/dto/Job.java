@@ -30,6 +30,7 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo.As;
 import com.fasterxml.jackson.annotation.JsonTypeInfo.Id;
 
 import lombok.Data;
+import lombok.EqualsAndHashCode;
 import lombok.ToString;
 import lombok.extern.slf4j.Slf4j;
 import reactor.core.Disposable;
@@ -87,6 +88,14 @@ public abstract class Job implements Closeable {
   @JsonIgnore
   private Disposable disposable;
 
+  /**
+   * Whether a cancel of this job has been requested. The status becomes CANCELED after the work of
+   * the job has been stopped.
+   */
+  @JsonIgnore
+  @EqualsAndHashCode.Exclude
+  private boolean cancelRequested;
+
   private String errorMessage;
 
   @JsonIgnore
@@ -111,6 +120,16 @@ public abstract class Job implements Closeable {
     if (disposable != null) {
       disposable.dispose();
     }
+  }
+
+  /**
+   * Returns whether this job has been canceled or is being canceled.
+   *
+   * @return {@code true} if a cancel has been requested or the status is {@link JobStatus#CANCELED}
+   */
+  @JsonIgnore
+  public synchronized boolean isCanceledOrCanceling() {
+    return cancelRequested || status == JobStatus.CANCELED;
   }
 
   /**

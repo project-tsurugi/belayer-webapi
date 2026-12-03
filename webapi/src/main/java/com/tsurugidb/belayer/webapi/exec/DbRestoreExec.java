@@ -38,7 +38,6 @@ import com.tsurugidb.belayer.webapi.model.FileWatcher;
 import com.tsurugidb.belayer.webapi.model.MonitoringManager;
 
 import lombok.extern.slf4j.Slf4j;
-import reactor.core.Disposable;
 
 /**
  * Executor of the external command to restore Tsurugi DB from a backup.
@@ -96,7 +95,7 @@ public class DbRestoreExec {
       stopWatch.start();
 
       Process proc = runProcess(dirPath, filePath, stdOutput, (String)job.getCredentials());
-      // set process as Disposable into job.
+      // set process as Disposable into job. canceling the job stops the process and its descendants.
       job.setDisposable(new DisposableProcess(proc));
 
       proc.waitFor();
@@ -105,7 +104,7 @@ public class DbRestoreExec {
 
       log.debug("status:" + status);
       if (status == null || !ExecStatus.STATUS_SUCCESS.equals(status.getStatus())) {
-        if (job.getStatus() != JobStatus.CANCELED) {
+        if (!job.isCanceledOrCanceling()) {
           throw new ProcessExecException("Process execution failed. exit status:" + proc.exitValue(), null);
         }
       }
@@ -152,35 +151,6 @@ public class DbRestoreExec {
       return proc;
     } catch (IOException ex) {
       throw new ProcessExecException("Process execution error caused.", ex);
-    }
-  }
-
-  /**
-   * Disposable that destroys the process if it is alive.
-   */
-  public static class DisposableProcess implements Disposable {
-
-    private Process process;
-
-    /**
-     * Constructor.
-     *
-     * @param process process to dispose
-     */
-    public DisposableProcess(Process process) {
-      this.process = process;
-    }
-
-    @Override
-    public void dispose() {
-      if (process.isAlive()) {
-        process.destroy();
-      }
-    }
-
-    @Override
-    public boolean isDisposed() {
-      return !process.isAlive();
     }
   }
 
