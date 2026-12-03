@@ -131,7 +131,13 @@ public class MonitoringManager {
                     var changed = (Path) event.context();
                     var listener = listeners.get(changed);
                     if (listener != null) {
-                        listener.accept(changed);
+                        // Keep the loop alive whatever happens to one file: this thread serves
+                        // every watcher, and nothing restarts it.
+                        try {
+                            listener.accept(changed);
+                        } catch (RuntimeException ex) {
+                            log.error("Failed to read the monitoring file: {}", changed, ex);
+                        }
                     }
                 }
                 key.reset();

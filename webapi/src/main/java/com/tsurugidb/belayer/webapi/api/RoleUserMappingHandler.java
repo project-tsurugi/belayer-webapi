@@ -16,6 +16,7 @@
 package com.tsurugidb.belayer.webapi.api;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.server.ServerRequest;
@@ -23,14 +24,17 @@ import org.springframework.web.reactive.function.server.ServerResponse;
 
 import com.tsurugidb.belayer.webapi.dto.ErrorResult;
 import com.tsurugidb.belayer.webapi.exception.BadRequestException;
+import com.tsurugidb.belayer.webapi.exception.IORuntimeException;
 import com.tsurugidb.belayer.webapi.exception.InvalidSettingException;
 import com.tsurugidb.belayer.webapi.security.RoleConfig;
 
+import lombok.extern.slf4j.Slf4j;
 import reactor.core.publisher.Mono;
 
 /**
  * Handler for the role definition and role-user mapping APIs.
  */
+@Slf4j
 @Component
 public class RoleUserMappingHandler {
 
@@ -66,7 +70,8 @@ public class RoleUserMappingHandler {
    * Update Role-User mapping Definition.
    * 
    * @param req request
-   * @return response (400 Bad Request if the request body is empty)
+   * @return response (400 Bad Request if the request body is empty or the mapping is invalid,
+   *         500 Internal Server Error if the mapping cannot be saved; the mapping is not changed in both cases)
    */
   public Mono<ServerResponse> updateMapping(ServerRequest req) {
 
@@ -83,6 +88,11 @@ public class RoleUserMappingHandler {
           } catch (InvalidSettingException ex) {
             return ServerResponse.badRequest()
                 .contentType(MediaType.APPLICATION_JSON).bodyValue(new ErrorResult("Bad request format. " + ex.getMessage()));
+          } catch (IORuntimeException ex) {
+            log.error("Failed to update the role-user mapping.", ex);
+            return ServerResponse.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(new ErrorResult("Failed to save the role-user mapping. The mapping is not changed."));
           }
         });
   }
