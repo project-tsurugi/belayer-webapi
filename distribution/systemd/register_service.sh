@@ -7,8 +7,9 @@
 # the TsurugiDB as well. The TsurugiDB gets a unit of its own, and Belayer
 # starts it with "sudo systemctl start" of that unit (bin/tgctl_dispatch.sh),
 # so that it runs in the cgroup of its own unit: stopping, restarting or a
-# crash of the Belayer service leaves the TsurugiDB running. The user may run
-# exactly that command without a password (an entry in /etc/sudoers.d).
+# crash of the Belayer service leaves the TsurugiDB running. The same unit
+# starts it in quiesce mode for an offline backup. The user may run exactly
+# that command without a password (an entry in /etc/sudoers.d).
 
 UNIT_DIR=/etc/systemd/system
 SUDOERS_DIR=/etc/sudoers.d
@@ -49,6 +50,7 @@ fill() {
       -e "s|##TSURUGIDB_UNIT##|${DB_UNIT}|g" \
       -e "s|##AUTH_UNIT##|${AUTH_UNIT_REF}|g" \
       -e "s|##AUTH_URL##|${AUTH_URL}|g" \
+      -e "s|##START_ENV_FILE##|${START_ENV_FILE}|g" \
       "$1" > "$2"
 }
 
@@ -142,6 +144,9 @@ esac
 SUFFIX=${NAME:+-${NAME}}
 BL_UNIT=tsurugi-belayer${SUFFIX}.service
 DB_UNIT=tsurugidb${SUFFIX}.service
+# bin/tgctl_dispatch.sh writes the arguments of "tgctl quiesce" here for the
+# unit (see tsurugidb.service).
+START_ENV_FILE=${INSTALL_DIR}/proc/tsurugidb-start.env
 AUTH_UNIT=tsurugi-auth${SUFFIX}.service
 AUTH_UNIT_REF=""
 if ${WITH_AUTH}; then

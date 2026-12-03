@@ -80,7 +80,7 @@ See the env var table below.
 |TSURUGI_CONF|Tsurugi configuration file path.|`${TSURUGI_HOME}/var/etc/tsurugi.ini`|
 |TSURUGI_TGCTL_COMMAND|Command used to start, stop and inspect Tsurugi database. *3|`${TSURUGI_HOME}/bin/tgctl_w`|
 |BELAYER_TGCTL_DELEGATE|Read by `bin/tgctl_dispatch.sh`, not by the server: the command it passes the arguments on to. *3|`${TSURUGI_HOME}/bin/tgctl_w`|
-|BELAYER_TSURUGIDB_UNIT|Read by `bin/tgctl_dispatch.sh`, not by the server: the systemd unit of the TsurugiDB. When set, the TsurugiDB is started with `sudo -n systemctl start` of this unit; `systemd/register_service.sh` sets it. *3|``(Belayer runs tgctl itself)|
+|BELAYER_TSURUGIDB_UNIT|Read by `bin/tgctl_dispatch.sh`, not by the server: the systemd unit of the TsurugiDB. When set, the TsurugiDB is started with `sudo -n systemctl start` of this unit (also in quiesce mode for an offline backup); `systemd/register_service.sh` sets it. *3|``(Belayer runs tgctl itself)|
 |TSURUGI_TGHA_COMMAND|Command used for the HA operations (mode switch, database apply). *3|`${TSURUGI_HOME}/bin/tgha_w`|
 |TSURUGI_AUTH_URL|URL for authentication server "harinoki".|`http://localhost:8080/harinoki`|
 |TSURUGI_AUTH_AT_EXPIRATION_MIN|The expiration minutes for Access Token.|`10`|
@@ -199,7 +199,7 @@ A re-install of the same version keeps the files already in `config/`.
 Execute `<install dir>/bin/start_server.sh` to start belayer server.
 It reads `config/tsurugi-belayer.conf` and passes all the variables in it to the server.
 The values in the conf take precedence over the environment variables of the calling shell.
-A TsurugiDB started through Belayer runs in a session and process group of its own, so stopping Belayer (Ctrl-C, closing the terminal) leaves it running.
+A TsurugiDB started through Belayer (including the one started in quiesce mode for an offline backup) runs in a session and process group of its own, so stopping Belayer (Ctrl-C, closing the terminal) leaves it running.
 
 #### 3. Run Belayer as a systemd service
 
@@ -212,6 +212,7 @@ $ sudo $HOME/opt/tsurugi-belayer-x.x.x/systemd/register_service.sh
 * Both run as the owner of the install directory, which has to own the TsurugiDB as well.
 * The units are `tsurugi-belayer-<name>.service` and `tsurugidb-<name>.service` (`tsurugi-auth-<name>.service` with `--with-auth-server`). `<name>` is given by `--name` and defaults to the owner (no name for root: `tsurugi-belayer.service`, ...).
 * The unit of the authentication server counts as started once `[authentication] url` of `tsurugi.ini` (default `http://localhost:8080/harinoki`) answers, so that a TsurugiDB with authentication enabled can start right after it.
+* For an offline backup, Belayer starts the TsurugiDB in quiesce mode through the same unit, and shuts it down when the backup ends. The unit takes the arguments of `tgctl quiesce` from `<install dir>/proc/tsurugidb-start.env`, which Belayer writes right before starting it and the unit removes once read: started otherwise (at boot, by hand), the unit starts the TsurugiDB normally.
 * An owner other than root may run `/usr/bin/systemctl start tsurugidb-<name>.service` without a password (`/etc/sudoers.d/tsurugi-belayer-<name>`), and nothing else.
 * The service of Belayer is only ordered after the one of the TsurugiDB: starting or stopping one does not start or stop the other.
 * `--tsurugidb-only` registers the TsurugiDB alone, for a Belayer started by hand. Registering Belayer alone is not supported.
