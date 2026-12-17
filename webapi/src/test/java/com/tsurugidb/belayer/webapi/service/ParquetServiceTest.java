@@ -19,10 +19,14 @@ package com.tsurugidb.belayer.webapi.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.time.ZoneId;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class ParquetServiceTest {
 
@@ -172,6 +176,24 @@ public class ParquetServiceTest {
         BigInteger nanos = BigInteger.valueOf(-2208988800L).multiply(BigInteger.valueOf(1000000000L));
 
         assertEquals("1900-01-01 00:00:00.000000000", target.toDateTimeString(nanos, false, ZoneId.of("+0900")));
+    }
+
+    @Test
+    public void test_convertParquetToCsv_writesUtf8(@TempDir Path dir) throws Exception {
+
+        // Japanese text, written as escapes so that the test does not depend on the source encoding.
+        String text = "\u65e5\u672c\u8a9e\u30c6\u30ad\u30b9\u30c8";
+        Path inCsv = dir.resolve("in.csv");
+        Files.writeString(inCsv, "\"k\",\"v\"\n\"1\",\"" + text + "\"\n", StandardCharsets.UTF_8);
+        Path parquet = dir.resolve("data.parquet");
+        Path outCsv = dir.resolve("out.csv");
+
+        target.convertCsvToParquet(inCsv.toString(), parquet.toString());
+        target.convertParquetToCsv(parquet.toString(), outCsv.toString());
+
+        // The output must be UTF-8 whatever the default charset of the JVM is.
+        String out = new String(Files.readAllBytes(outCsv), StandardCharsets.UTF_8);
+        assertEquals("\"k\",\"v\"\n\"1\",\"" + text + "\"\n", out);
     }
 
 }

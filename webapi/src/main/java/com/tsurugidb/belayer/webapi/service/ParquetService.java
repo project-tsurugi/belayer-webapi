@@ -113,7 +113,9 @@ public class ParquetService {
 
         try (ParquetFileReader reader = ParquetFileReader
                 .open(HadoopInputFile.fromPath(new Path(parquetFilePath), new Configuration()));
-                Writer writer = new FileWriter(csvFilePath);
+                // Always UTF-8, the same as convertCsvToParquet reads. The default charset
+                // depends on the locale before Java 18.
+                Writer writer = new FileWriter(csvFilePath, StandardCharsets.UTF_8);
                 CSVPrinter printer = new CSVPrinter(writer, CSVFormat.POSTGRESQL_CSV);) {
 
             // header
