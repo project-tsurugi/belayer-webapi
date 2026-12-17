@@ -146,4 +146,32 @@ public class ParquetServiceTest {
         assertEquals("2025-06-01 01:02:03.123456789", timeString);
     }
 
+    @Test
+    public void test_toDateTimeString_beforeEpochWithFraction() throws Exception {
+
+        // 1969-12-31 23:59:59.5 (UTC)
+        BigInteger nanos = BigInteger.valueOf(-500000000L);
+
+        assertEquals("1969-12-31 23:59:59.500000000", target.toDateTimeString(nanos, false, ZoneId.of("+0900")));
+        assertEquals("1969-12-31 23:59:59.500000000", target.toDateTimeString(nanos, true, ZoneId.of("+0900")));
+    }
+
+    @Test
+    public void test_toDateTimeString_beforeEpochOneNanosecond() throws Exception {
+
+        BigInteger nanos = BigInteger.valueOf(-1L);
+
+        assertEquals("1969-12-31 23:59:59.999999999", target.toDateTimeString(nanos, false, ZoneId.of("+0900")));
+        assertEquals("1969-12-31 23:59:59.999999999", target.toDateTimeString(nanos, true, ZoneId.of("+0900")));
+    }
+
+    @Test
+    public void test_toDateTimeString_beforeEpochWholeSecond() throws Exception {
+
+        // 1900-01-01 00:00:00 (UTC), no fraction of a second
+        BigInteger nanos = BigInteger.valueOf(-2208988800L).multiply(BigInteger.valueOf(1000000000L));
+
+        assertEquals("1900-01-01 00:00:00.000000000", target.toDateTimeString(nanos, false, ZoneId.of("+0900")));
+    }
+
 }

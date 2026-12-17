@@ -318,9 +318,18 @@ public class ParquetService {
 
     String toDateTimeString(BigInteger nanoValue, boolean adjustmentedToUtc, ZoneId zoneId) {
 
+        // Split into seconds and nanoseconds with flooring division, so that the nanoseconds
+        // are always in [0, 1e9). BigInteger#divide/remainder truncate toward zero, which
+        // makes the nanoseconds negative for a time before 1970 with a fraction of a second,
+        // and LocalDateTime#ofEpochSecond rejects a negative nano-of-second.
         var nanoUnit = BigInteger.valueOf(1000000000L);
-        long epochSecond = nanoValue.divide(nanoUnit).longValue();
-        long nanoSec = nanoValue.remainder(nanoUnit).longValue();
+        BigInteger[] quotientAndRemainder = nanoValue.divideAndRemainder(nanoUnit);
+        if (quotientAndRemainder[1].signum() < 0) {
+            quotientAndRemainder[0] = quotientAndRemainder[0].subtract(BigInteger.ONE);
+            quotientAndRemainder[1] = quotientAndRemainder[1].add(nanoUnit);
+        }
+        long epochSecond = quotientAndRemainder[0].longValue();
+        long nanoSec = quotientAndRemainder[1].longValue();
 
         if (adjustmentedToUtc) {
             // OffsetDateTime odt = OffsetDateTime.now(ZoneId.systemDefault());
