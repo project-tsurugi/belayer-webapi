@@ -15,9 +15,12 @@
  */
 package com.tsurugidb.belayer.webapi.service;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.Reader;
 import java.io.Writer;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -348,6 +351,32 @@ public class ParquetService {
     }
 
     /**
+     * open a UTF-8 CSV file, skipping the byte order mark at its head if any.
+     *
+     * Excel saves "CSV UTF-8" with the mark. Without skipping it, the mark
+     * becomes a part of the first column name.
+     *
+     * @param csvFile the CSV file.
+     * @return a reader positioned after the mark.
+     * @throws IOException if the file cannot be read.
+     */
+    static Reader openSkippingBom(File csvFile) throws IOException {
+        // The same reader as CSVParser.parse(File, ...) makes, which replaces malformed
+        // input. Files.newBufferedReader would reject it instead.
+        var reader = new BufferedReader(new InputStreamReader(Files.newInputStream(csvFile.toPath()), StandardCharsets.UTF_8));
+        try {
+            reader.mark(1);
+            if (reader.read() != '\ufeff') {
+                reader.reset();
+            }
+            return reader;
+        } catch (IOException | RuntimeException e) {
+            reader.close();
+            throw e;
+        }
+    }
+
+    /**
      * convert CSV to Parquet
      *
      * @param csvFilePath     file path of the input CSV file.
@@ -365,7 +394,8 @@ public class ParquetService {
 
         CSVFormat csvFormat = CSVFormat.POSTGRESQL_CSV.builder().setHeader().build();
 
-        try (CSVParser parser = CSVParser.parse(csvFile, StandardCharsets.UTF_8, csvFormat)) {
+        try (Reader reader = openSkippingBom(csvFile);
+                CSVParser parser = CSVParser.parse(reader, csvFormat)) {
 
             List<String> cols = parser.getHeaderNames();
             log.debug("header names:{}", cols);

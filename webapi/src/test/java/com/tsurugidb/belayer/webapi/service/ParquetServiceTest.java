@@ -196,4 +196,37 @@ public class ParquetServiceTest {
         assertEquals("\"k\",\"v\"\n\"1\",\"" + text + "\"\n", out);
     }
 
+    @Test
+    public void test_convertCsvToParquet_skipsBom(@TempDir Path dir) throws Exception {
+
+        // Excel saves "CSV UTF-8" with a byte order mark.
+        Path inCsv = dir.resolve("in.csv");
+        Files.writeString(inCsv, "\ufeff\"k\",\"v\"\n\"1\",\"a\"\n", StandardCharsets.UTF_8);
+        Path parquet = dir.resolve("data.parquet");
+        Path outCsv = dir.resolve("out.csv");
+
+        target.convertCsvToParquet(inCsv.toString(), parquet.toString());
+        target.convertParquetToCsv(parquet.toString(), outCsv.toString());
+
+        // The mark must not become a part of the first column name.
+        String out = new String(Files.readAllBytes(outCsv), StandardCharsets.UTF_8);
+        assertEquals("\"k\",\"v\"\n\"1\",\"a\"\n", out);
+    }
+
+    @Test
+    public void test_convertCsvToParquet_keepsLeadingBomInValue(@TempDir Path dir) throws Exception {
+
+        // Only the mark at the head of the file is skipped; one inside a value is data.
+        Path inCsv = dir.resolve("in.csv");
+        Files.writeString(inCsv, "\"k\",\"v\"\n\"1\",\"\ufeffa\"\n", StandardCharsets.UTF_8);
+        Path parquet = dir.resolve("data.parquet");
+        Path outCsv = dir.resolve("out.csv");
+
+        target.convertCsvToParquet(inCsv.toString(), parquet.toString());
+        target.convertParquetToCsv(parquet.toString(), outCsv.toString());
+
+        String out = new String(Files.readAllBytes(outCsv), StandardCharsets.UTF_8);
+        assertEquals("\"k\",\"v\"\n\"1\",\"\ufeffa\"\n", out);
+    }
+
 }
