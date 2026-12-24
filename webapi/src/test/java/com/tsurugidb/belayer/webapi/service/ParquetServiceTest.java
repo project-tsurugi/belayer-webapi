@@ -19,10 +19,14 @@ package com.tsurugidb.belayer.webapi.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.text.SimpleDateFormat;
 import java.time.ZoneId;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class ParquetServiceTest {
 
@@ -144,6 +148,85 @@ public class ParquetServiceTest {
         String timeString = target.toDateTimeString(nanos, false, ZoneId.of("+0900"));
 
         assertEquals("2025-06-01 01:02:03.123456789", timeString);
+    }
+
+    @Test
+    public void test_toDateTimeString_beforeEpochWithFraction() throws Exception {
+
+        // 1969-12-31 23:59:59.5 (UTC)
+        BigInteger nanos = BigInteger.valueOf(-500000000L);
+
+        assertEquals("1969-12-31 23:59:59.500000000", target.toDateTimeString(nanos, false, ZoneId.of("+0900")));
+        assertEquals("1969-12-31 23:59:59.500000000", target.toDateTimeString(nanos, true, ZoneId.of("+0900")));
+    }
+
+    @Test
+    public void test_toDateTimeString_beforeEpochOneNanosecond() throws Exception {
+
+        BigInteger nanos = BigInteger.valueOf(-1L);
+
+        assertEquals("1969-12-31 23:59:59.999999999", target.toDateTimeString(nanos, false, ZoneId.of("+0900")));
+        assertEquals("1969-12-31 23:59:59.999999999", target.toDateTimeString(nanos, true, ZoneId.of("+0900")));
+    }
+
+    @Test
+    public void test_toDateTimeString_beforeEpochWholeSecond() throws Exception {
+
+        // 1900-01-01 00:00:00 (UTC), no fraction of a second
+        BigInteger nanos = BigInteger.valueOf(-2208988800L).multiply(BigInteger.valueOf(1000000000L));
+
+        assertEquals("1900-01-01 00:00:00.000000000", target.toDateTimeString(nanos, false, ZoneId.of("+0900")));
+    }
+
+    @Test
+    public void test_convertParquetToCsv_writesUtf8(@TempDir Path dir) throws Exception {
+
+        // Japanese text, written as escapes so that the test does not depend on the source encoding.
+        String text = "\u65e5\u672c\u8a9e\u30c6\u30ad\u30b9\u30c8";
+        Path inCsv = dir.resolve("in.csv");
+        Files.writeString(inCsv, "\"k\",\"v\"\n\"1\",\"" + text + "\"\n", StandardCharsets.UTF_8);
+        Path parquet = dir.resolve("data.parquet");
+        Path outCsv = dir.resolve("out.csv");
+
+        target.convertCsvToParquet(inCsv.toString(), parquet.toString());
+        target.convertParquetToCsv(parquet.toString(), outCsv.toString());
+
+        // The output must be UTF-8 whatever the default charset of the JVM is.
+        String out = new String(Files.readAllBytes(outCsv), StandardCharsets.UTF_8);
+        assertEquals("\"k\",\"v\"\n\"1\",\"" + text + "\"\n", out);
+    }
+
+    @Test
+    public void test_convertCsvToParquet_skipsBom(@TempDir Path dir) throws Exception {
+
+        // Excel saves "CSV UTF-8" with a byte order mark.
+        Path inCsv = dir.resolve("in.csv");
+        Files.writeString(inCsv, "\ufeff\"k\",\"v\"\n\"1\",\"a\"\n", StandardCharsets.UTF_8);
+        Path parquet = dir.resolve("data.parquet");
+        Path outCsv = dir.resolve("out.csv");
+
+        target.convertCsvToParquet(inCsv.toString(), parquet.toString());
+        target.convertParquetToCsv(parquet.toString(), outCsv.toString());
+
+        // The mark must not become a part of the first column name.
+        String out = new String(Files.readAllBytes(outCsv), StandardCharsets.UTF_8);
+        assertEquals("\"k\",\"v\"\n\"1\",\"a\"\n", out);
+    }
+
+    @Test
+    public void test_convertCsvToParquet_keepsLeadingBomInValue(@TempDir Path dir) throws Exception {
+
+        // Only the mark at the head of the file is skipped; one inside a value is data.
+        Path inCsv = dir.resolve("in.csv");
+        Files.writeString(inCsv, "\"k\",\"v\"\n\"1\",\"\ufeffa\"\n", StandardCharsets.UTF_8);
+        Path parquet = dir.resolve("data.parquet");
+        Path outCsv = dir.resolve("out.csv");
+
+        target.convertCsvToParquet(inCsv.toString(), parquet.toString());
+        target.convertParquetToCsv(parquet.toString(), outCsv.toString());
+
+        String out = new String(Files.readAllBytes(outCsv), StandardCharsets.UTF_8);
+        assertEquals("\"k\",\"v\"\n\"1\",\"\ufeffa\"\n", out);
     }
 
 }

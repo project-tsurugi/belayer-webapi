@@ -15,9 +15,12 @@
  */
 package com.tsurugidb.belayer.webapi.service;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.Reader;
 import java.io.Writer;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -113,7 +116,9 @@ public class ParquetService {
 
         try (ParquetFileReader reader = ParquetFileReader
                 .open(HadoopInputFile.fromPath(new Path(parquetFilePath), new Configuration()));
-                Writer writer = new FileWriter(csvFilePath);
+                // Always UTF-8, the same as convertCsvToParquet reads. The default charset
+                // depends on the locale before Java 18.
+                Writer writer = new FileWriter(csvFilePath, StandardCharsets.UTF_8);
                 CSVPrinter printer = new CSVPrinter(writer, CSVFormat.POSTGRESQL_CSV);) {
 
             // header
@@ -318,9 +323,18 @@ public class ParquetService {
 
     String toDateTimeString(BigInteger nanoValue, boolean adjustmentedToUtc, ZoneId zoneId) {
 
+        // Split into seconds and nanoseconds with flooring division, so that the nanoseconds
+        // are always in [0, 1e9). BigInteger#divide/remainder truncate toward zero, which
+        // makes the nanoseconds negative for a time before 1970 with a fraction of a second,
+        // and LocalDateTime#ofEpochSecond rejects a negative nano-of-second.
         var nanoUnit = BigInteger.valueOf(1000000000L);
-        long epochSecond = nanoValue.divide(nanoUnit).longValue();
-        long nanoSec = nanoValue.remainder(nanoUnit).longValue();
+        BigInteger[] quotientAndRemainder = nanoValue.divideAndRemainder(nanoUnit);
+        if (quotientAndRemainder[1].signum() < 0) {
+            quotientAndRemainder[0] = quotientAndRemainder[0].subtract(BigInteger.ONE);
+            quotientAndRemainder[1] = quotientAndRemainder[1].add(nanoUnit);
+        }
+        long epochSecond = quotientAndRemainder[0].longValue();
+        long nanoSec = quotientAndRemainder[1].longValue();
 
         if (adjustmentedToUtc) {
             // OffsetDateTime odt = OffsetDateTime.now(ZoneId.systemDefault());
@@ -334,6 +348,32 @@ public class ParquetService {
 
         var timestamp = LocalDateTime.ofEpochSecond(epochSecond, (int) nanoSec, ZoneOffset.UTC);
         return timestamp.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.nnnnnnnnn"));
+    }
+
+    /**
+     * open a UTF-8 CSV file, skipping the byte order mark at its head if any.
+     *
+     * Excel saves "CSV UTF-8" with the mark. Without skipping it, the mark
+     * becomes a part of the first column name.
+     *
+     * @param csvFile the CSV file.
+     * @return a reader positioned after the mark.
+     * @throws IOException if the file cannot be read.
+     */
+    static Reader openSkippingBom(File csvFile) throws IOException {
+        // The same reader as CSVParser.parse(File, ...) makes, which replaces malformed
+        // input. Files.newBufferedReader would reject it instead.
+        var reader = new BufferedReader(new InputStreamReader(Files.newInputStream(csvFile.toPath()), StandardCharsets.UTF_8));
+        try {
+            reader.mark(1);
+            if (reader.read() != '\ufeff') {
+                reader.reset();
+            }
+            return reader;
+        } catch (IOException | RuntimeException e) {
+            reader.close();
+            throw e;
+        }
     }
 
     /**
@@ -354,7 +394,8 @@ public class ParquetService {
 
         CSVFormat csvFormat = CSVFormat.POSTGRESQL_CSV.builder().setHeader().build();
 
-        try (CSVParser parser = CSVParser.parse(csvFile, StandardCharsets.UTF_8, csvFormat)) {
+        try (Reader reader = openSkippingBom(csvFile);
+                CSVParser parser = CSVParser.parse(reader, csvFormat)) {
 
             List<String> cols = parser.getHeaderNames();
             log.debug("header names:{}", cols);
