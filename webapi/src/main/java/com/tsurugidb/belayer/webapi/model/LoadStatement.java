@@ -51,7 +51,8 @@ public class LoadStatement {
    * Return the mappings between table columns and parquet columns.
    *
    * If no mapping is specified, each table column is mapped to the parquet column of the same name.
-   * A column in a mapping is specified by name, or by "@" followed by the column index.
+   * A column in a mapping is specified by name, or by "@" followed by the column number, which
+   * counts from 1 ("@1" is the first column).
    *
    * @return list of column mappings.
    * @throws BadRequestException if a mapping refers to a column that does not exist.
@@ -92,13 +93,13 @@ public class LoadStatement {
     if (mappingExpression.startsWith("@")) {
       try {
 
-        int index = Integer.parseInt(mappingExpression.substring(1));
-        if (index >= tableMetadata.getColumns().size()) {
+        int number = Integer.parseInt(mappingExpression.substring(1));
+        if (number < 1 || number > tableMetadata.getColumns().size()) {
           String message = "Invalid column mapping definition. Column Index is out of bounds. definition:"
               + mappingExpression;
           throw new BadRequestException(message, message);
         }
-        return tableMetadata.getColumns().get(index);
+        return tableMetadata.getColumns().get(number - 1);
       } catch (NumberFormatException ex) {
         String message = "Invalid column mapping definition. Column Index is not numeric. definition:"
             + mappingExpression;
@@ -121,13 +122,13 @@ public class LoadStatement {
   private String convertParquetName(String mappingExpression) {
     if (mappingExpression.startsWith("@")) {
       try {
-        int index = Integer.parseInt(mappingExpression.substring(1));
-        if (index >= schema.getFieldCount()) {
+        int number = Integer.parseInt(mappingExpression.substring(1));
+        if (number < 1 || number > schema.getFieldCount()) {
           String message = "Invalid column mapping definition. Column Index is out of bounds. definition:"
               + mappingExpression;
           throw new BadRequestException(message, message);
         }
-        return schema.getFieldName(index);
+        return schema.getFieldName(number - 1);
       } catch (NumberFormatException ex) {
         String message = "Invalid column mapping definition. Column Index is not numeric. definition:"
             + mappingExpression;

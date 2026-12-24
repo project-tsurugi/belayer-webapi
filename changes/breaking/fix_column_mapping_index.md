@@ -1,0 +1,2 @@
+* count the column number of a column mapping (`@N`, in `mappings` of the Load API and in `col-map` of the stream load) from 1, as the API specification says. It counted from 0, so `@1` was the second column, and a mapping written as the specification says loaded the values into the column next to the intended one without an error.
+    * a mapping that counted from 0 has to add 1 to each number. `@0` and a negative number are now an error (out of bounds), like a number beyond the last column.
